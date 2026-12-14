@@ -3,8 +3,10 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -172,30 +174,222 @@ def drawing_descriptions(figures: list[PatentFigure]) -> list[str]:
     return [f"图{figure.figure_no}为{figure.title.rstrip('。')}。" for figure in figures]
 
 
-def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = (
-        Path("C:/Windows/Fonts/msyh.ttc"),
-        Path("C:/Windows/Fonts/simhei.ttf"),
-        Path("C:/Windows/Fonts/simsun.ttc"),
-        Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-        Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
-        Path("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"),
-        Path("/System/Library/Fonts/PingFang.ttc"),
-    )
-    for path in candidates:
-        if path.is_file():
-            return ImageFont.truetype(str(path), size=size)
-    return ImageFont.load_default(size=size)
+_WINDOWS_FONTS = os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts")
+_CJK_FONT_CANDIDATES = (
+    f"{_WINDOWS_FONTS}/msyh.ttc",
+    f"{_WINDOWS_FONTS}/msyh.ttf",
+    f"{_WINDOWS_FONTS}/simhei.ttf",
+    f"{_WINDOWS_FONTS}/simsun.ttc",
+    f"{_WINDOWS_FONTS}/Deng.ttf",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
+    "/System/Library/Fonts/Supplemental/Songti.ttc",
+    "/Library/Fonts/Arial Unicode.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Regular.otf",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+    "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+)
+# 固定路径都不存在时，在这些字体目录里按文件名查找
+_FONT_DIRS = (
+    _WINDOWS_FONTS,
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"),
+    "/System/Library/Fonts", "/Library/Fonts", os.path.expanduser("~/Library/Fonts"),
+    "/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.local/share/fonts"), os.path.expanduser("~/.fonts"),
+)
+_CJK_NAME_HINTS = (
+    "cjk", "sourcehan", "notosanssc", "notoserifsc", "wqy", "msyh", "simhei", "simsun", "deng",
+    "pingfang", "hiragino", "stheiti", "songti", "droidsansfallback", "arialuni", "arial unicode",
+)
 
 
-def _wrap(draw: ImageDraw.ImageDraw, value: str, font: ImageFont.ImageFont, width: int) -> str:
+def _font_files_in(directory: str) -> list[Path]:
+    root = Path(directory)
+    if not directory or not root.is_dir():
+        return []
+    found: list[Path] = []
+    try:
+        for path in root.rglob("*"):
+            name = path.name.lower()
+            if path.suffix.lower() in {".ttf", ".ttc", ".otf"} and any(hint in name for hint in _CJK_NAME_HINTS):
+                found.append(path)
+    except OSError:
+        return found
+    return sorted(found)
+
+
+def _fontconfig_candidates() -> list[Path]:
+    import shutil
+    import subprocess
+
+    if not shutil.which("fc-list"):
+        return []
+    try:
+        output = subprocess.run(
+            ["fc-list", ":lang=zh", "file"], capture_output=True, text=True, timeout=10, check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [Path(line.split(":")[0].strip()) for line in output.splitlines() if line.strip()]
+
+
+def _draws_chinese(path: Path) -> bool:
+    try:
+        font = ImageFont.truetype(str(path), size=24)
+    except (OSError, ValueError):
+        return False
+    return has_glyph(font, "汉")
+
+
+@lru_cache(maxsize=8)
+def _locate_cjk_font(override: str) -> Path | None:
+    if override:
+        path = Path(override).expanduser()
+        if path.is_file() and _draws_chinese(path):
+            return path
+    seen: set[Path] = set()
+
+    def candidates():
+        yield from (Path(item) for item in _CJK_FONT_CANDIDATES)
+        for directory in _FONT_DIRS:
+            yield from _font_files_in(directory)
+        yield from _fontconfig_candidates()
+
+    for path in candidates():
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        if _draws_chinese(path):
+            return path
+    return None
+
+
+def find_cjk_font() -> Path | None:
+    """Return a font able to draw Chinese labels, or None if the system has none.
+
+    Set L2D_FONT_PATH to force a specific font file. Known locations on Windows, macOS and
+    Linux are tried first, then font directories by file name, then fontconfig (fc-list).
+    A candidate is only accepted if it really contains Chinese glyphs.
+    """
+
+    return _locate_cjk_font(os.environ.get("L2D_FONT_PATH", "").strip())
+
+
+_MISSING_GLYPH = "\U0010fffd"
+
+
+def has_glyph(font: ImageFont.FreeTypeFont, char: str) -> bool:
+    """True if the font really contains a glyph for char (not just its .notdef box)."""
+
+    try:
+        glyph = font.getmask(char)
+        missing = font.getmask(_MISSING_GLYPH)
+    except Exception:  # noqa: BLE001 - a font that cannot even measure is unusable for this character
+        return False
+    return glyph.getbbox() is not None and (glyph.size, bytes(glyph)) != (missing.size, bytes(missing))
+
+
+class _Fonts:
+    """A CJK font plus a Latin fallback.
+
+    Many CJK-only fonts (for example Droid Sans Fallback, the only Chinese font on some Linux
+    systems) have no ASCII glyphs, so step numbers such as S101, reference numerals such as 110
+    and words such as token were drawn as empty boxes. Each character is drawn with the first
+    font that actually has its glyph; Pillow's built-in vector font covers the Latin side.
+    """
+
+    def __init__(self, cjk: ImageFont.FreeTypeFont | None, latin: ImageFont.FreeTypeFont):
+        self.cjk, self.latin = cjk, latin
+        self._cache: dict[str, ImageFont.FreeTypeFont] = {}
+        cjk_ascent, cjk_descent = cjk.getmetrics() if cjk is not None else (0, 0)
+        latin_ascent, latin_descent = latin.getmetrics()
+        self.ascent, self.descent = max(cjk_ascent, latin_ascent), max(cjk_descent, latin_descent)
+
+    def pick(self, char: str) -> ImageFont.FreeTypeFont:
+        if char not in self._cache:
+            use_cjk = self.cjk is not None and not char.isspace() and has_glyph(self.cjk, char)
+            self._cache[char] = self.cjk if use_cjk else self.latin  # type: ignore[assignment]
+        return self._cache[char]
+
+    def runs(self, text: str) -> list[tuple[ImageFont.FreeTypeFont, str]]:
+        runs: list[tuple[ImageFont.FreeTypeFont, str]] = []
+        for char in text:
+            font = self.pick(char)
+            if runs and runs[-1][0] is font:
+                runs[-1] = (font, runs[-1][1] + char)
+            else:
+                runs.append((font, char))
+        return runs
+
+    def length(self, text: str) -> float:
+        return sum(font.getlength(run) for font, run in self.runs(text))
+
+
+def _font(size: int) -> _Fonts:
+    path = find_cjk_font()
+    cjk = ImageFont.truetype(str(path), size=size) if path is not None else None
+    return _Fonts(cjk, ImageFont.load_default(size=size))
+
+
+def _draw_text(draw: ImageDraw.ImageDraw, xy: tuple[float, float], text: str, fonts: _Fonts, *, fill="black", anchor="ls") -> None:
+    """Draw one line with per-character font fallback; supports the PIL anchors used in this module."""
+
+    x, y = xy
+    width = fonts.length(text)
+    horizontal, vertical = anchor[0], anchor[1]
+    x -= {"l": 0, "m": width / 2, "r": width}[horizontal]
+    baseline = y + {
+        "a": fonts.ascent, "t": fonts.ascent, "m": (fonts.ascent - fonts.descent) / 2, "s": 0, "b": -fonts.descent,
+    }[vertical]
+    for font, run in fonts.runs(text):
+        draw.text((x, baseline), run, fill=fill, font=font, anchor="ls")
+        x += font.getlength(run)
+
+
+def _draw_lines(
+    draw: ImageDraw.ImageDraw, xy: tuple[float, float], text: str, fonts: _Fonts, *, fill="black", anchor="mm", spacing=8
+) -> None:
+    """Centered multi-line text; vertical anchor 'm' centres the whole block, 'a' puts its top at y."""
+
+    lines = text.split("\n")
+    line_height = fonts.ascent + fonts.descent + spacing
+    block = line_height * len(lines) - spacing
+    top = xy[1] - block / 2 if anchor[1] == "m" else xy[1]
+    for index, line in enumerate(lines):
+        _draw_text(draw, (xy[0], top + index * line_height), line, fonts, fill=fill, anchor=anchor[0] + "a")
+
+
+def _is_word_char(char: str) -> bool:
+    return char.isascii() and char.isalnum()
+
+
+def _wrap(draw: ImageDraw.ImageDraw, value: str, font: _Fonts, width: int) -> str:
+    """Wrap to at most 3 lines; never split inside an ASCII word such as token or S101."""
+
     lines: list[str] = []
     current = ""
     for char in value:
         candidate = current + char
-        if current and draw.textlength(candidate, font=font) > width:
-            lines.append(current)
-            current = char
+        if current and font.length(candidate) > width:
+            cut = len(current)
+            if _is_word_char(char) and _is_word_char(current[-1]):
+                # the overflow lands inside a word: move the whole word to the next line
+                while cut > 0 and _is_word_char(current[cut - 1]):
+                    cut -= 1
+            if 0 < cut < len(current):
+                lines.append(current[:cut])
+                current = current[cut:] + char
+            else:
+                lines.append(current)
+                current = char
         else:
             current = candidate
     if current:
@@ -207,7 +401,7 @@ def _draw_node(
     draw: ImageDraw.ImageDraw,
     node: PatentFigureNode,
     box: tuple[int, int, int, int],
-    font: ImageFont.ImageFont,
+    font: _Fonts,
 ) -> None:
     left, top, right, bottom = box
     if node.kind == "start_end":
@@ -240,15 +434,7 @@ def _draw_node(
             draw.rectangle((left + 12, top + 12, right - 12, bottom - 12), outline="black", width=2)
 
     text = _wrap(draw, _clean_text(node.label, 52), font, right - left - 150)
-    draw.multiline_text(
-        ((left + right) / 2, (top + bottom) / 2),
-        text,
-        fill="black",
-        font=font,
-        anchor="mm",
-        align="center",
-        spacing=8,
-    )
+    _draw_lines(draw, ((left + right) / 2, (top + bottom) / 2), text, font, anchor="mm", spacing=8)
 
 
 def _arrow_head(draw: ImageDraw.ImageDraw, start: tuple[int, int], end: tuple[int, int]) -> None:
@@ -292,7 +478,7 @@ def _draw_edge(
     _arrow_head(draw, points[-2], points[-1])
     if label:
         midpoint = ((points[0][0] + points[1][0]) // 2 + 16, (points[0][1] + points[1][1]) // 2)
-        draw.text(midpoint, _clean_text(label, 12), fill="black", font=font, anchor="lm")
+        _draw_text(draw, midpoint, _clean_text(label, 12), font, anchor="lm")
 
 
 def _optional_branch(
@@ -448,7 +634,7 @@ def render_experiment_chart(
         ratio = (tick - axis_min) / max(1, axis_max - axis_min)
         y = round(plot_bottom - ratio * (plot_bottom - plot_top))
         draw.line((plot_left - 10, y, plot_right, y), fill="#bfbfbf", width=1)
-        draw.text((plot_left - 22, y), str(tick), fill="black", font=axis_font, anchor="rm")
+        _draw_text(draw, (plot_left - 22, y), str(tick), axis_font, anchor="rm")
 
     group_width = (plot_right - plot_left) / len(labels)
     bar_gap = 12
@@ -464,26 +650,18 @@ def render_experiment_chart(
             left = first_left + series_index * (bar_width + bar_gap)
             right = left + bar_width
             _draw_hatched_bar(draw, (left, top, right, plot_bottom), series_index)
-            draw.text(((left + right) // 2, top - 12), f"{value:.1f}", fill="black", font=value_font, anchor="mb")
+            _draw_text(draw, ((left + right) // 2, top - 12), f"{value:.1f}", value_font, anchor="mb")
         wrapped = label.replace("-", "-\n", 1) if len(label) > 10 else label
-        draw.multiline_text(
-            (group_center, plot_bottom + 25),
-            wrapped,
-            fill="black",
-            font=label_font,
-            anchor="ma",
-            align="center",
-            spacing=3,
-        )
+        _draw_lines(draw, (group_center, plot_bottom + 25), wrapped, label_font, anchor="ma", spacing=3)
 
     legend_x = plot_left
     for series_index, item in enumerate(comparable):
         box = (legend_x, 65, legend_x + 70, 110)
         _draw_hatched_bar(draw, box, series_index)
-        draw.text((legend_x + 88, 87), item.name, fill="black", font=legend_font, anchor="lm")
-        legend_x += 88 + int(draw.textlength(item.name, font=legend_font)) + 80
-    draw.text((plot_left, 145), "平均准确率（%）", fill="black", font=axis_font, anchor="ls")
-    draw.text((width // 2, 1010), "干预方式", fill="black", font=axis_font, anchor="mm")
+        _draw_text(draw, (legend_x + 88, 87), item.name, legend_font, anchor="lm")
+        legend_x += 88 + int(legend_font.length(item.name)) + 80
+    _draw_text(draw, (plot_left, 145), "平均准确率（%）", axis_font, anchor="ls")
+    _draw_text(draw, (width // 2, 1010), "干预方式", axis_font, anchor="mm")
     image.save(image_path, format="PNG", dpi=(300, 300), optimize=True)
 
     with csv_path.open("w", encoding="utf-8-sig", newline="") as handle:

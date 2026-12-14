@@ -33,6 +33,9 @@ DISCLOSURE_SECTION_LABELS = {
     "inventor_confirmation_items": "发明人确认事项",
 }
 
+# 写给发明人的说明性字段，不是专利正文：它们会谈到“论文”“作者”等，不适用专利文体规则和自动措辞替换
+META_FIELDS = frozenset({"inventor_confirmation_items"})
+
 PROMOTIONAL_TERMS = (
     "世界领先",
     "国际领先",

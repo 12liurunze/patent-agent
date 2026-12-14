@@ -4,10 +4,26 @@ from pathlib import Path
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
 
 from ..constants import DISCLOSURE_SECTION_LABELS
+from .math_ooxml import append_rich_text
 from ..schemas import PatentFigureAsset, TechnicalDisclosure
+
+
+def _set_font(run, size: float, bold: bool = False) -> None:
+    run.font.name = "宋体"
+    run._element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "宋体")
+    run.font.size = Pt(size)
+    run.bold = bold
+
+
+def _add_text(document: Document, text: str) -> None:
+    """Add a paragraph; $...$ segments become editable Word equations instead of raw LaTeX."""
+
+    paragraph = document.add_paragraph()
+    append_rich_text(paragraph, text, size=12, font_setter=_set_font)
 
 
 def write_disclosure_docx(
@@ -29,11 +45,11 @@ def write_disclosure_docx(
         if isinstance(value, list):
             if value:
                 for item in value:
-                    document.add_paragraph(item)
+                    _add_text(document, item)
             else:
                 document.add_paragraph("（待补充）")
         else:
-            document.add_paragraph(value or "（待补充）")
+            _add_text(document, value) if value else document.add_paragraph("（待补充）")
     if figures:
         document.add_heading("专利附图", level=1)
         for figure in figures:

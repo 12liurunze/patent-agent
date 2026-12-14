@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 import re
 
-from .checklist import CHECKLIST, CHECKS_BY_ID, SEVERITY_WEIGHTS
+from .checklist import CHECKLIST, SEVERITY_WEIGHTS
 from .schemas import (
     ChecklistEvaluation,
     CheckStatus,

@@ -59,7 +59,6 @@ async def semantic_review_online(
     review_input: ReviewInput,
     settings: Settings,
 ) -> SemanticReviewOutput:
-    payload = semantic_payload(review_input, settings.max_source_chars)
     checklist_text = "\n".join(
         f"- {item.check_id} [{item.dimension.value}] {item.title}：{item.criterion}"
         for item in SEMANTIC_CHECKS
@@ -80,13 +79,13 @@ async def semantic_review_online(
 3. target_path必须是交底书顶层字段名，若影响多处选择根因所在的主要字段。
 4. 不进行新颖性、创造性、授权概率或侵权结论。
 5. 只判断固定检查项，不输出维度、严重程度或额外问题。
+6. evidence 中带 origin=inventor 的条目是发明人书面提供的补充材料，可作为有效证据来源；但交底书内容若与论文原文矛盾，仍应判为fail。
 
 输入JSON：
-{serialized_payload(payload)}
 """
     response = await build_client(settings).responses.parse(
         model=settings.openai_model,
-        input=prompt,
+        input=lambda budget: prompt + serialized_payload(semantic_payload(review_input, budget)) + "\n",
         text_format=SemanticChecklistResult,
         store=False,
     )

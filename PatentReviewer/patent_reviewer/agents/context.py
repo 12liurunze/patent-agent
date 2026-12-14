@@ -20,7 +20,7 @@ def semantic_payload(review_input: ReviewInput, max_chars: int) -> dict[str, obj
         "disclosure": disclosure,
         "evidence": [],
     }
-    preferred_ids = _generator_evidence_ids(review_input)
+    preferred_ids = [*_inventor_evidence_ids(review_input), *_generator_evidence_ids(review_input)]
     payload["evidence"] = _evidence_packet(
         review_input,
         preferred_ids=preferred_ids,
@@ -40,7 +40,7 @@ def revision_payload(
         "evidence": [],
     }
     finding_ids = [evidence_id for item in findings for evidence_id in item.evidence_ids]
-    preferred_ids = [*finding_ids, *_generator_evidence_ids(review_input)]
+    preferred_ids = [*finding_ids, *_inventor_evidence_ids(review_input), *_generator_evidence_ids(review_input)]
     payload["evidence"] = _evidence_packet(
         review_input,
         preferred_ids=preferred_ids,
@@ -68,7 +68,11 @@ def issue_revision_payload(
         "evidence": [],
     }
     finding_ids = [evidence_id for item in findings for evidence_id in item.evidence_ids]
-    preferred_ids = [*finding_ids, *_generator_evidence_ids(review_input)]
+    preferred_ids = [
+        *finding_ids,
+        *_inventor_evidence_ids(review_input, evaluation.check_id),
+        *_generator_evidence_ids(review_input),
+    ]
     payload["evidence"] = _evidence_packet(
         review_input,
         preferred_ids=preferred_ids,
@@ -86,6 +90,17 @@ def _remaining_budget(payload: dict[str, object], max_chars: int) -> int:
     # the complete disclosure and findings even when they exceed the budget.
     base_size = len(serialized_payload(payload))
     return max(0, max_chars - base_size - 2_000)
+
+
+def _inventor_evidence_ids(review_input: ReviewInput, check_id: str | None = None) -> list[str]:
+    """Inventor-supplied notes come first so they survive the evidence budget."""
+
+    notes = review_input.generator_metadata.get("inventor_notes", {})
+    ids: list[str] = []
+    if check_id:
+        ids.extend(str(item) for item in notes.get("by_check", {}).get(check_id, []))
+    ids.extend(str(item) for item in notes.get("evidence_ids", []))
+    return list(dict.fromkeys(ids))
 
 
 def _generator_evidence_ids(review_input: ReviewInput) -> list[str]:
@@ -145,6 +160,8 @@ def _evidence_packet(
             "locator": item.locator,
             "text": item.text,
         }
+        if item.origin == "inventor":
+            entry["origin"] = "inventor"
         entry_size = len(json.dumps(entry, ensure_ascii=False)) + 1
         if used + entry_size > budget:
             continue

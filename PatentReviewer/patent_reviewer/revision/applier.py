@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from ..constants import META_FIELDS
 from ..schemas import ChangeRecord, RevisionPlan, TechnicalDisclosure
 
 
@@ -27,7 +28,7 @@ def apply_global_wording_replacements(
     data = deepcopy(disclosure.model_dump())
     changes: list[ChangeRecord] = []
     for path in allowed_paths:
-        if path not in data:
+        if path not in data or path in META_FIELDS:
             continue
         value = data[path]
         before = "\n".join(value) if isinstance(value, list) else str(value)

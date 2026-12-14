@@ -13,9 +13,11 @@ from .agents import (
     TechnicalSolutionAgent,
 )
 from .agents.base import AgentContext, ModelGateway, SubAgent
+from .structured_llm import StructuredCallError
 from .config import Settings
 from .exporter import export_job
 from .latex_parser import parse_latex_project
+from .pdf_parser import parse_pdf_paper
 from .schemas import JobStatus, PipelineEvent, PipelineJob
 from .storage import JobStore
 
@@ -37,6 +39,12 @@ class DisclosurePipeline:
         self.store = store
         self.agents = agents or default_agents(settings.enable_review)
         self.gateway = ModelGateway(settings)
+
+    def _can_fall_back(self, exc: Exception) -> bool:
+        if self.settings.offline_mode or not self.settings.stage_fallback:
+            return False
+        # 密钥错误、端点或模型不存在是配置问题：直接报错，而不是悄悄产出一份离线质量的交底书
+        return not (isinstance(exc, StructuredCallError) and exc.is_configuration_error)
 
     def create(self, input_name: str, input_path: Path) -> PipelineJob:
         job = PipelineJob(
@@ -66,17 +74,25 @@ class DisclosurePipeline:
         self.store.save(job)
         try:
             job.events.append(PipelineEvent(
-                stage="stage0_latex_ingestion", agent="latex_parser_tool", status="started", message="解析LaTeX工程并建立证据账本"
+                stage="stage0_latex_ingestion", agent="latex_parser_tool", status="started", message="解析论文并建立证据账本"
             ))
             self.store.save(job)
-            job.paper, job.evidence = parse_latex_project(
-                input_path,
-                workspace,
-                max_expanded_bytes=self.settings.max_expanded_mb * 1024 * 1024,
-                max_chars=self.settings.max_latex_chars,
-            )
+            if input_path.suffix.lower() == ".pdf":
+                job.paper, job.evidence = parse_pdf_paper(
+                    input_path,
+                    workspace,
+                    max_pages=self.settings.max_pdf_pages,
+                    max_chars=self.settings.max_latex_chars,
+                )
+            else:
+                job.paper, job.evidence = parse_latex_project(
+                    input_path,
+                    workspace,
+                    max_expanded_bytes=self.settings.max_expanded_mb * 1024 * 1024,
+                    max_chars=self.settings.max_latex_chars,
+                )
             job.events.append(PipelineEvent(
-                stage="stage0_latex_ingestion", agent="latex_parser_tool", status="completed", message="LaTeX解析与证据账本完成"
+                stage="stage0_latex_ingestion", agent="latex_parser_tool", status="completed", message="论文解析与证据账本完成"
             ))
             self.store.save(job)
 
@@ -84,7 +100,23 @@ class DisclosurePipeline:
             for agent in self.agents:
                 job.events.append(PipelineEvent(stage=agent.stage, agent=agent.name, status="started", message=agent.label))
                 self.store.save(job)
-                await agent.run(context)
+                try:
+                    await agent.run(context)
+                except Exception as exc:
+                    if not self._can_fall_back(exc):
+                        raise
+                    # 模型调用已按重试策略用尽：本阶段改用离线规则完成，保证整条流水线可以继续。
+                    reason = f"{type(exc).__name__}: {exc}"
+                    job.events.append(PipelineEvent(
+                        stage=agent.stage, agent=agent.name, status="fallback",
+                        message=f"{agent.label}模型调用失败，已改用离线规则完成：{reason[:300]}",
+                    ))
+                    fallbacks = job.metadata.setdefault("fallback_stages", [])
+                    fallbacks.append({"stage": agent.stage, "agent": agent.name, "reason": reason[:600]})
+                    offline = AgentContext(
+                        job=job, settings=self.settings.model_copy(update={"offline_mode": True}), gateway=self.gateway,
+                    )
+                    await agent.run(offline)
                 job.events.append(PipelineEvent(stage=agent.stage, agent=agent.name, status="completed", message=f"{agent.label}完成"))
                 job.updated_at = datetime.now(timezone.utc)
                 self.store.save(job)

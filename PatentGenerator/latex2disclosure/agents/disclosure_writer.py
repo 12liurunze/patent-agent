@@ -55,7 +55,6 @@ class DisclosureWriterAgent:
             )
             normalize_disclosure_math(context.job.disclosure)
             return
-        paper = context.job.paper
         understanding = context.job.understanding
         invention = context.job.invention
         solution = context.job.solution

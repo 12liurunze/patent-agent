@@ -8,6 +8,7 @@ from pathlib import Path
 from ..schemas import ReviewJob
 from .docx import write_disclosure_docx
 from .markdown import disclosure_markdown, review_markdown
+from .requests import build_inventor_requests, inventor_requests_markdown
 
 
 def export_job_bundle(job: ReviewJob, job_dir: Path) -> dict[str, str]:
@@ -41,6 +42,8 @@ def export_job_bundle(job: ReviewJob, job_dir: Path) -> dict[str, str]:
         "change_log_json": artifacts / "change_log.json",
         "final_review_json": artifacts / "final_review.json",
         "final_review_markdown": artifacts / "final_review.md",
+        "inventor_requests_markdown": artifacts / "inventor_requests.md",
+        "inventor_requests_json": artifacts / "inventor_requests.json",
         "final_figures_dir": figures_dir,
         "final_figures_zip": artifacts / "final_figures.zip",
         "job_json": artifacts / "job.json",
@@ -68,6 +71,10 @@ def export_job_bundle(job: ReviewJob, job_dir: Path) -> dict[str, str]:
     paths["change_log_json"].write_text(json.dumps([item.model_dump() for item in job.changes], ensure_ascii=False, indent=2), encoding="utf-8")
     paths["final_review_json"].write_text(job.final_report.model_dump_json(indent=2), encoding="utf-8")
     paths["final_review_markdown"].write_text(review_markdown(job.final_report, "技术交底书终审意见"), encoding="utf-8")
+    paths["inventor_requests_markdown"].write_text(inventor_requests_markdown(job), encoding="utf-8")
+    paths["inventor_requests_json"].write_text(
+        json.dumps(build_inventor_requests(job), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     resolved = {key: str(path.resolve()) for key, path in paths.items()}
     job.artifacts = resolved
     paths["job_json"].write_text(job.model_dump_json(indent=2), encoding="utf-8")

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "patentclaw"
+version = "0.2.0"
+description = "One-command entry point that chains PatentGenerator and PatentReviewer."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+# patent-generator 与 patent-reviewer 是本仓库内的本地包，请先用 pip install -e 安装，
+# 见 README“快速开始”。这里不声明为依赖，避免 pip 去 PyPI 查找同名的无关包。
+dependencies = ["httpx>=0.27,<1", "python-dotenv>=1,<2"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1"]
+
+[project.scripts]
+patentclaw = "patentclaw.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["patentclaw*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

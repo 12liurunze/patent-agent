@@ -13,7 +13,7 @@ from .storage import JobStore
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="将LaTeX论文转换为中文技术交底书")
-    parser.add_argument("input", type=Path, help=".tex文件、LaTeX工程.zip或工程目录")
+    parser.add_argument("input", type=Path, help=".tex文件、LaTeX工程.zip、工程目录或.pdf论文")
     args = parser.parse_args()
     settings = get_settings()
     store = JobStore(settings.data_dir / "jobs")

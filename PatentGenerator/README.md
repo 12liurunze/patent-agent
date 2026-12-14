@@ -59,6 +59,7 @@ Export Tool ─────────────────── JSON / Mar
 
 ## 输入能力
 
+- 带文字层的`.pdf`论文（依据字号和编号恢复标题、摘要和章节；公式、表格只能文本近似，扫描件无OCR会被拒绝并提示）；
 - 单个`.tex`文件；
 - 包含完整LaTeX工程的`.zip`文件；
 - CLI可以直接传入工程目录；
@@ -95,7 +96,9 @@ $env:L2D_REVIEW_MODEL="gpt-5.4"
 $env:L2D_ENABLE_REVIEW="true"
 ```
 
-所有Sub-Agent通过`ModelGateway`请求Pydantic结构化输出。模型密钥只存在后端环境变量中，不能由前端上传或保存。
+所有Sub-Agent通过`ModelGateway`请求Pydantic结构化输出（任何 OpenAI 兼容的 Chat Completions 端点均可，端点差异由 `structured_llm.py` 自动适配）。模型密钥只存在后端环境变量中，不能由前端上传或保存。
+
+可调项：`L2D_CALL_ATTEMPTS`（单次调用最大尝试次数，默认 4）、`L2D_MAX_INPUT_CHARS`（单次请求输入字符预算，默认 100000）、`L2D_MAX_OUTPUT_TOKENS`、`L2D_RESPONSE_MODE`、`L2D_OPENAI_TIMEOUT_SECONDS`（默认 300）。某个阶段的模型调用最终失败时，该阶段改用离线规则完成并记录在任务 JSON 的 `metadata.fallback_stages` 中（`L2D_STAGE_FALLBACK=false` 可关闭，改为直接失败）；密钥或模型配置错误不会回退。
 
 ## 启动API
 

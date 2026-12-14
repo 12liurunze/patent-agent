@@ -53,7 +53,7 @@ class EvidenceSpan(BaseModel):
     section: str = ""
     text: str
     locator: str = ""
-    origin: Literal["generator", "latex", "derived"] = "generator"
+    origin: Literal["generator", "latex", "derived", "inventor"] = "generator"
 
 
 class SourceDocument(BaseModel):

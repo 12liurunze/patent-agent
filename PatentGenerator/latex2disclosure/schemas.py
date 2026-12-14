@@ -157,7 +157,7 @@ class ReviewReport(BaseModel):
 class PipelineEvent(BaseModel):
     stage: str
     agent: str
-    status: Literal["started", "completed", "failed"]
+    status: Literal["started", "completed", "failed", "fallback"]
     message: str
     timestamp: datetime = Field(default_factory=utc_now)
 

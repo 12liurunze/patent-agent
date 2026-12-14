@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 
 import uvicorn
 
@@ -17,6 +18,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--source", required=True, help="原始LaTeX文件、目录或zip包")
     run.add_argument("--output", default=None, help="输出根目录；默认读取PR_OUTPUT_ROOT")
     run.add_argument("--online", action="store_true", help="启用OpenAI兼容Responses API语义审查与改稿")
+    run.add_argument("--inventor-notes", default=None,
+                     help="发明人补充材料文件（Markdown/文本，可直接使用 inventor_requests.md 填写后的版本）")
+    run.add_argument("--base-disclosure", default=None,
+                     help="以某次运行产出的 final_disclosure.json 作为起点继续改稿")
     serve_parser = subparsers.add_parser("serve", help="启动HTTP API")
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8011)
@@ -33,6 +38,9 @@ def main() -> None:
         source_path=args.source,
         output_root=args.output,
         online=args.online,
+        inventor_notes=args.inventor_notes,
+        base_disclosure=args.base_disclosure,
+        on_event=lambda message: print(message, file=sys.stderr, flush=True),
     ))
     print(json.dumps({
         "job_id": job.job_id,

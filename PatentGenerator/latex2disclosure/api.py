@@ -52,8 +52,8 @@ async def health() -> dict[str, object]:
 async def upload_job(background_tasks: BackgroundTasks, file: UploadFile = File(...)) -> dict[str, str]:
     filename = Path(file.filename or "paper.tex").name
     suffix = Path(filename).suffix.lower()
-    if suffix not in {".tex", ".zip"}:
-        raise HTTPException(status_code=422, detail="仅支持.tex或.zip格式")
+    if suffix not in {".tex", ".zip", ".pdf"}:
+        raise HTTPException(status_code=422, detail="仅支持.tex、.zip或.pdf格式")
     data = await file.read()
     if not data:
         raise HTTPException(status_code=422, detail="上传文件为空")

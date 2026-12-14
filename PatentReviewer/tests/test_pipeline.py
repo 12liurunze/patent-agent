@@ -7,14 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from patent_reviewer.agents.revision_agent import IssueRevisionResult
+from patent_reviewer.agents.revision_agent import DisclosureFragmentPatch, IssueRevisionDecision
 from patent_reviewer.config import Settings
 from patent_reviewer.pipeline import run_review
 from patent_reviewer.schemas import (
-    ChangeRecord,
     ChecklistEvaluation,
     CheckStatus,
-    IssueRevisionAttempt,
     ReviewDimension,
     ReviewFinding,
     ReviewReport,
@@ -191,32 +189,22 @@ async def test_online_pipeline_revises_same_unresolved_check_in_multiple_rounds(
         review_calls += 1
         return report(CheckStatus.failed if review_calls < 3 else CheckStatus.passed)
 
-    async def fake_revise(review_input, evaluation, findings, settings, round_number):
-        revision_rounds.append(round_number)
+    async def fake_decide(review_input, evaluation, findings, settings):
+        revision_rounds.append(len(revision_rounds) + 1)
         before = review_input.disclosure.background[0]
-        after = before + f"（第{round_number}轮修订）"
-        disclosure = review_input.disclosure.model_copy(update={"background": [after]})
-        change = ChangeRecord(
-            action_id=f"R{round_number}-WR-03-001",
-            target_path="background",
-            before=before,
-            after=after,
-            finding_ids=["F-WR-03"],
-        )
-        return IssueRevisionResult(
-            disclosure=disclosure,
-            attempt=IssueRevisionAttempt(
-                round_number=round_number,
-                check_id="WR-03",
+        return IssueRevisionDecision(
+            check_id="WR-03",
+            outcome="modified",
+            patches=[DisclosureFragmentPatch(
+                target_path="background",
+                original_fragment=before,
+                replacement_fragment=before + f"（第{len(revision_rounds)}轮修订）",
                 finding_ids=["F-WR-03"],
-                allowed_target_paths=["background"],
-                outcome="modified",
-                changes=[change],
-            ),
+            )],
         )
 
     monkeypatch.setattr("patent_reviewer.pipeline._online_review", fake_online_review)
-    monkeypatch.setattr("patent_reviewer.pipeline.revise_issue_online", fake_revise)
+    monkeypatch.setattr("patent_reviewer.pipeline.decide_issue_online", fake_decide)
     settings = Settings(
         openai_api_key="test",
         max_revision_rounds=3,

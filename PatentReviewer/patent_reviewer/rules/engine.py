@@ -3,7 +3,9 @@ from __future__ import annotations
 import re
 
 from ..checklist import check_for_rule_code
+from ..constants import META_FIELDS
 from ..evidence import EvidenceIndex
+from ..ingestion.normalizer import tokenize_technical_text
 from ..policies import ReviewPolicy
 from ..reporting import recalculate, rule_checklist
 from ..schemas import (
@@ -136,6 +138,8 @@ class RuleEngine:
     def _drafting_style(self, d: TechnicalDisclosure) -> list[ReviewFinding]:
         findings = []
         for field, value in d.model_dump().items():
+            if field in META_FIELDS:
+                continue
             text = " \n".join(value) if isinstance(value, list) else str(value)
             for term in sorted(self.policy.get("forbidden_paper_voice", []), key=len, reverse=True):
                 if term.lower() in text.lower():
@@ -164,7 +168,9 @@ class RuleEngine:
     def _consistency(self, d: TechnicalDisclosure) -> list[ReviewFinding]:
         findings = []
         for item in d.terminology:
-            if "/" in item or "又称" in item or "也称" in item:
+            # 公式里的斜线（如指数 1/T）不是别名分隔符
+            plain = re.sub(r"\$[^$]*\$", "", item)
+            if "/" in plain or "又称" in plain or "也称" in plain:
                 findings.append(self._finding(dimension="一致性", severity=Severity.minor, code=f"TERM_ALIAS_{len(findings)+1}",
                     section="术语表", path="terminology", issue=f"术语可能存在多个名称：{item}",
                     risk="同一技术特征名称不统一会造成保护范围解释风险。", suggestion="选择一个规范名称并在首次出现时定义简称。",
@@ -197,9 +203,23 @@ class RuleEngine:
         return findings
 
     def _known_disclosure_gaps(self, review_input: ReviewInput) -> list[ReviewFinding]:
-        unsupported = review_input.generator_metadata.get("unsupported_items", [])
-        confirmation = review_input.disclosure.inventor_confirmation_items
-        gaps = list(dict.fromkeys([*unsupported, *confirmation]))
+        """Generator 识别出的缺口必须在交底书中得到处理。
+
+        “处理”包括：补充了内容，或逐项写入“发明人确认事项/实现边界”。后者正是系统要求的诚实做法，
+        所以已列入确认事项的缺口不再算未处理；只有 Generator 报告了、而交底书里没有任何对应说明的缺口才扣分。
+        """
+
+        disclosure = review_input.disclosure
+        unsupported = list(dict.fromkeys(
+            item.strip() for item in review_input.generator_metadata.get("unsupported_items", []) if str(item).strip()
+        ))
+        handled = tokenize_technical_text(" ".join([*disclosure.inventor_confirmation_items, *disclosure.implementation_boundaries]))
+        gaps = []
+        for gap in unsupported:
+            tokens = tokenize_technical_text(gap)
+            if tokens and len(tokens & handled) / len(tokens) >= 0.5:
+                continue
+            gaps.append(gap)
         if not gaps:
             return []
         preview = "；".join(gaps[:4])
@@ -207,9 +227,9 @@ class RuleEngine:
             preview += f"；另有{len(gaps) - 4}项"
         return [self._finding(dimension="充分公开", severity=Severity.major, code="KNOWN_TECHNICAL_GAPS",
             section="实现边界与发明人确认", path="inventor_confirmation_items",
-            issue=f"Generator已识别出{len(gaps)}项原始材料未充分披露的技术细节",
+            issue=f"Generator已识别出{len(gaps)}项原始材料未充分披露的技术细节，交底书中没有对应的确认事项或实现边界说明",
             risk="若这些细节属于实现发明不可缺少的条件，当前材料可能无法满足充分公开或权利要求支持要求。",
-            suggestion=f"逐项向发明人确认并补充证据；当前重点包括：{preview}",
+            suggestion=f"把下列缺口逐项写入发明人确认事项或实现边界，或向发明人收集材料后补充：{preview}",
             legal=self.legal.get("clear_complete", ""), confirm=True)]
 
     def _eligible_subject_matter(self, d: TechnicalDisclosure) -> list[ReviewFinding]:

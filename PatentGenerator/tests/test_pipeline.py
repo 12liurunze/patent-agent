@@ -96,3 +96,52 @@ async def test_offline_pipeline_generates_reviewable_disclosure(tmp_path: Path):
         embedded_images = [archive.read(name) for name in archive.namelist() if name.startswith("word/media/")]
     assert embedded_images
     assert source_figure.read_bytes() not in embedded_images
+
+
+def _online_pipeline(tmp_path: Path, status: int):
+    import httpx
+
+    from latex2disclosure.agents.base import ModelGateway
+    from latex2disclosure.structured_llm import reset_endpoint_cache
+
+    reset_endpoint_cache()
+    sample = Path(__file__).parents[1] / "examples" / "sample.tex"
+    settings = Settings(
+        L2D_OFFLINE_MODE=False, OPENAI_API_KEY="k", OPENAI_BASE_URL="https://gateway.example.com/v1",
+        L2D_CALL_ATTEMPTS=2, L2D_DATA_DIR=tmp_path / "data",
+    ).prepare()
+    pipeline = DisclosurePipeline(settings, JobStore(settings.data_dir / "jobs"))
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(status, json={"error": {"message": f"HTTP {status}"}})
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    pipeline.gateway = ModelGateway(settings, transport=httpx.MockTransport(handler), sleep=no_sleep)
+    return pipeline, pipeline.create(sample.name, sample), calls
+
+
+@pytest.mark.asyncio
+async def test_a_stage_whose_model_calls_keep_failing_falls_back_instead_of_failing_the_job(tmp_path: Path):
+    pipeline, job, calls = _online_pipeline(tmp_path, 503)
+    completed = await pipeline.run(job.job_id)
+
+    assert completed.status == JobStatus.completed
+    assert completed.disclosure is not None
+    fallbacks = completed.metadata["fallback_stages"]
+    assert len(fallbacks) == len(pipeline.agents) and all("503" in item["reason"] for item in fallbacks)
+    assert [event.status for event in completed.events].count("fallback") == len(pipeline.agents)
+    assert len(calls) == 2 * len(pipeline.agents)
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_api_key_fails_the_job_instead_of_falling_back(tmp_path: Path):
+    pipeline, job, calls = _online_pipeline(tmp_path, 401)
+    failed = await pipeline.run(job.job_id)
+
+    assert failed.status == JobStatus.failed
+    assert "401" in (failed.error or "")
+    assert len(calls) == 1 and "fallback_stages" not in failed.metadata

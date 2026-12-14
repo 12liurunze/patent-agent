@@ -47,3 +47,6 @@ tmp/
 temp/
 *.tmp
 *.bak
+
+# patentclaw 一键入口的运行输出
+patentclaw_runs/

@@ -57,6 +57,15 @@ class IssueRevisionResult(BaseModel):
     attempt: IssueRevisionAttempt
 
 
+def _scope(findings: list[ReviewFinding]) -> tuple[list[str], list[str]]:
+    finding_ids = list(dict.fromkeys(item.finding_id for item in findings))
+    allowed_paths = list(dict.fromkeys(
+        item.target_path for item in findings
+        if item.target_path in TechnicalDisclosure.model_fields
+    ))
+    return finding_ids, allowed_paths
+
+
 async def revise_issue_online(
     review_input: ReviewInput,
     evaluation: ChecklistEvaluation,
@@ -65,18 +74,22 @@ async def revise_issue_online(
     round_number: int,
 ) -> IssueRevisionResult:
     """Run one isolated revision agent for exactly one fixed checklist item."""
-    finding_ids = list(dict.fromkeys(item.finding_id for item in findings))
-    allowed_paths = list(dict.fromkeys(
-        item.target_path for item in findings
-        if item.target_path in TechnicalDisclosure.model_fields
-    ))
-    payload = issue_revision_payload(
-        review_input,
-        evaluation,
-        findings,
-        allowed_paths,
-        settings.max_source_chars,
-    )
+    decision = await decide_issue_online(review_input, evaluation, findings, settings)
+    return apply_issue_decision(review_input, evaluation, findings, decision, round_number)
+
+
+async def decide_issue_online(
+    review_input: ReviewInput,
+    evaluation: ChecklistEvaluation,
+    findings: list[ReviewFinding],
+    settings: Settings,
+) -> IssueRevisionDecision:
+    """Ask the model for one checklist item's fragment patches (nothing is applied here)."""
+    _, allowed_paths = _scope(findings)
+
+    def payload_text(budget: int) -> str:
+        return serialized_payload(issue_revision_payload(review_input, evaluation, findings, allowed_paths, budget))
+
     prompt = f"""你是中国发明专利技术交底书的单问题改稿Agent。本次只能处理固定检查项 {evaluation.check_id}，不得顺便处理其他问题。
 
 硬约束：
@@ -85,22 +98,34 @@ async def revise_issue_online(
 3. 每个 patch 的 finding_ids 只能引用本次 findings 中的 finding_id，不得引用其他问题。
 4. 不得引入证据中不存在的技术事实、参数、部件、步骤、实验结果或效果。
 5. 应优先进行有证据的补充、边界明确化、术语修正，以及删除或收窄非核心且无证据的扩写；不得通过删除核心技术方案来规避充分公开问题。
-6. 若解决问题必须补充当前证据中不存在的事实，不得猜测。返回 blocked，并在 requested_materials 中逐项写明需要发明人补充的材料。
-7. 若可安全修改，必须返回 modified 和局部 patches；仅当现有文本事实上已经满足该检查项时返回 no_change。
-8. check_id 必须原样返回 {evaluation.check_id}。不得作新颖性、创造性、授权概率或侵权结论。
+6. evidence 中带 origin=inventor 的条目（编号以 N 开头）是发明人书面提供的补充材料，视为有效事实来源：可据此补写交底书，并在 evidence_ids 中引用其编号；只能写入材料明确陈述的内容，且不得与论文原文矛盾。
+7. 若解决问题必须补充当前证据中不存在的事实，不得猜测。返回 blocked，并在 requested_materials 中逐项写明需要发明人补充的材料。
+8. 若可安全修改，必须返回 modified 和局部 patches；仅当现有文本事实上已经满足该检查项时返回 no_change。
+9. check_id 必须原样返回 {evaluation.check_id}。不得作新颖性、创造性、授权概率或侵权结论。
 
 输入JSON：
-{serialized_payload(payload)}
 """
     response = await build_client(settings).responses.parse(
         model=settings.openai_model,
-        input=prompt,
+        input=lambda budget: prompt + payload_text(budget) + "\n",
         text_format=IssueRevisionDecision,
         store=False,
     )
     decision = response.output_parsed
     if decision is None:
         raise RuntimeError(f"Revision agent for {evaluation.check_id} returned no structured output")
+    return decision
+
+
+def apply_issue_decision(
+    review_input: ReviewInput,
+    evaluation: ChecklistEvaluation,
+    findings: list[ReviewFinding],
+    decision: IssueRevisionDecision,
+    round_number: int,
+) -> IssueRevisionResult:
+    """Apply a decision to review_input.disclosure; invalid or stale patches become a rejected attempt."""
+    finding_ids, allowed_paths = _scope(findings)
 
     base_attempt = {
         "round_number": round_number,

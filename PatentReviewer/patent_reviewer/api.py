@@ -13,6 +13,8 @@ class ReviewRequest(BaseModel):
     source_path: str
     output_root: str | None = None
     online: bool = False
+    inventor_notes_path: str | None = None
+    base_disclosure_path: str | None = None
 
 
 @app.get("/health")
@@ -28,6 +30,8 @@ async def create_review(request: ReviewRequest) -> dict:
             source_path=request.source_path,
             output_root=request.output_root,
             online=request.online,
+            inventor_notes=request.inventor_notes_path,
+            base_disclosure=request.base_disclosure_path,
         )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

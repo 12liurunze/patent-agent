@@ -1,0 +1,42 @@
+name: Tests
+
+# 每次推送和 PR 都运行四个包的全部测试（离线，不调用任何模型）。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install a Chinese font for the figure renderer
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e './PatentGenerator[dev]' -e './PatentReviewer[dev]' -e './PatentDrafter[dev]' -e '.[dev]'
+      - name: PatentClaw (orchestrator + shared model client)
+        run: python -m pytest -q
+      - name: PatentGenerator
+        working-directory: PatentGenerator
+        run: python -m pytest -q
+      - name: PatentReviewer
+        working-directory: PatentReviewer
+        run: python -m pytest -q
+      - name: PatentDrafter
+        working-directory: PatentDrafter
+        run: python -m pytest -q

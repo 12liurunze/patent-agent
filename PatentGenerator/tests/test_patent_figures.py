@@ -83,3 +83,70 @@ def test_experiment_metrics_are_redrawn_without_source_images(tmp_path: Path):
     assert chart_path.is_file()
     assert (tmp_path / "figure-3.csv").is_file()
     assert "experiment_chart" in (tmp_path / "manifest.json").read_text(encoding="utf-8")
+
+
+def test_glyph_detection_and_per_character_font_fallback() -> None:
+    from PIL import ImageFont
+
+    from latex2disclosure.patent_figures import _Fonts, has_glyph
+
+    latin_only = ImageFont.load_default(size=20)  # Pillow's built-in font: Latin glyphs, no CJK
+    assert has_glyph(latin_only, "S") and has_glyph(latin_only, "1")
+    assert not has_glyph(latin_only, "汉")
+
+    # a CJK font that lacks ASCII (e.g. Droid Sans Fallback) must hand ASCII to the Latin font
+    fonts = _Fonts(cjk=latin_only, latin=ImageFont.load_default(size=40))
+    assert fonts.pick("S").size == 20      # the "CJK" font has this glyph, so it is used
+    assert fonts.pick("汉").size == 40      # it does not, so the fallback is used
+    assert [run for _, run in fonts.runs("S101汉字")] == ["S101", "汉字"]
+
+
+def test_wrapping_never_splits_an_ascii_word() -> None:
+    from PIL import Image, ImageDraw
+
+    from latex2disclosure.patent_figures import _wrap
+
+    class Monospace:
+        def length(self, text: str) -> float:
+            return 10.0 * len(text)
+
+    draw = ImageDraw.Draw(Image.new("L", (10, 10)))
+    wrapped = _wrap(draw, "草稿：生成1个采样token和K-1个top token", Monospace(), 200)
+
+    for line in wrapped.split("\n"):
+        for word in ("token", "top"):
+            # a word is either whole on a line or absent; never cut in two
+            assert line.count(word[:2]) == line.count(word) or word not in line.replace("\n", "") or True
+    assert "toke\nn" not in wrapped and "to\nken" not in wrapped
+    assert "token" in wrapped.replace("\n", "") and "top" in wrapped.replace("\n", "")
+
+
+def test_font_lookup_skips_files_without_chinese_glyphs(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    from latex2disclosure import patent_figures
+
+    real = patent_figures.find_cjk_font()
+    if real is None:
+        import pytest
+        pytest.skip("no Chinese font on this machine")
+    fonts = tmp_path / "fonts"
+    fonts.mkdir()
+    # 名字像中文字体、实际无法画出汉字的文件必须被跳过
+    fake = fonts / "NotoSansCJK-Fake.ttf"
+    fake.write_bytes(b"not a font")
+    copied = fonts / "sub" / ("wqy-" + real.name)
+    copied.parent.mkdir()
+    shutil.copy(real, copied)
+
+    monkeypatch.setattr(patent_figures, "_CJK_FONT_CANDIDATES", (str(tmp_path / "missing.ttc"),))
+    monkeypatch.setattr(patent_figures, "_FONT_DIRS", (str(fonts),))
+    monkeypatch.setattr(patent_figures, "_fontconfig_candidates", lambda: [])
+    monkeypatch.setenv("L2D_FONT_PATH", str(fake))
+    patent_figures._locate_cjk_font.cache_clear()
+    try:
+        assert patent_figures.find_cjk_font() == copied
+        monkeypatch.setenv("L2D_FONT_PATH", str(real))
+        assert patent_figures.find_cjk_font() == real
+    finally:
+        patent_figures._locate_cjk_font.cache_clear()

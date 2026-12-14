@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..schemas import EvidenceSpan, PatentFigureAsset, ReviewInput, TechnicalDisclosure
+from ..schemas import EvidenceSpan, PatentFigureAsset, ReviewInput, SourceDocument, TechnicalDisclosure
 from .latex_loader import load_latex_source
 
 
@@ -35,7 +35,15 @@ def load_review_input(generator_path: str | Path, source_path: str | Path) -> Re
     disclosure_data = data.get("disclosure")
     if not isinstance(disclosure_data, dict):
         raise ValueError("Generator job.json does not contain a structured disclosure")
-    source = load_latex_source(source_path)
+    if Path(source_path).suffix.lower() == ".pdf":
+        # PDF 没有可重新解析的 LaTeX 结构；Generator 已解析出同样的论文结构，直接复用。
+        paper = data.get("paper")
+        if not isinstance(paper, dict):
+            raise ValueError("PDF 论文需要 Generator job.json 中含有 paper 结构")
+        allowed = set(SourceDocument.model_fields)
+        source = SourceDocument.model_validate({key: value for key, value in paper.items() if key in allowed})
+    else:
+        source = load_latex_source(source_path)
     evidence = [_evidence(item) for item in data.get("evidence", []) if isinstance(item, dict)]
     if not evidence:
         for index, (section, text) in enumerate(source.sections.items(), start=1):

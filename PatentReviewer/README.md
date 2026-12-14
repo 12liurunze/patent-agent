@@ -15,7 +15,7 @@ PatentReviewer 是 PatentClaw 的交底书审查与修订模块。它接收 Pate
 - 检查术语、附图、专利文体、绝对化表述和不确定用语。
 - 对 AI/算法方案检查输入输出、模型结构、训练/推理边界及技术效果因果关系。
 - 使用版本化固定检查表；模型只能逐项判定，不能自行增加维度、严重程度或检查项。
-- 支持确定性离线审查，以及基于 OpenAI 兼容 Responses API 的在线固定表审查和改稿。
+- 支持确定性离线审查，以及基于任何 OpenAI 兼容 Chat Completions 端点的在线固定表审查和改稿。
 - 输出 JSON、Markdown 和 DOCX，保留问题、证据及修改前后内容以便人工复核。
 
 ## 与 PatentGenerator 的协作
@@ -279,8 +279,10 @@ PR_MAX_REVISION_ROUNDS=3
 ```
 
 使用 OpenAI 兼容第三方端点时，将 `PR_OPENAI_BASE_URL`、`PR_OPENAI_MODEL` 和必要
-请求头改为服务商给出的值。第三方端点必须实际支持 Responses API、结构化输出、
-`responses.parse` 和 `store=False`。
+请求头改为服务商给出的值。端点只需提供 Chat Completions；不支持 `json_schema` 结构化输出时会自动
+降级为 `json_object` 或提示词约束并在本地校验（见根目录 README“接入不同端点”）。
+相关可调项：`PR_CALL_ATTEMPTS`（单次调用最大尝试次数）、`PR_MAX_OUTPUT_TOKENS`、`PR_RESPONSE_MODE`、
+`PR_MAX_SOURCE_CHARS`（输入预算）、`PR_MAX_CONCURRENCY`（逐问题改稿 Agent 并发数，默认 4）。
 
 运行在线全链路：
 
@@ -295,6 +297,25 @@ patent-reviewer run \
 也可以设置 `PR_ENABLE_SEMANTIC_REVIEW=true`，让未显式传入 `--online` 的任务默认启用
 在线模式。API 密钥只应保存在环境变量或被 Git 忽略的 `.env` 中，不要写入代码、
 README、测试数据或提交记录。
+
+## 发明人补充材料回流
+
+缺少原始事实的检查项，Agent 只能返回“阻塞”。每次运行都会生成 `inventor_requests.md`：
+每个未通过的检查项一节，列出需要补充的材料和一个“**补充内容**”空位。填写后重新运行：
+
+```bash
+patent-reviewer run \
+  --generator-job /path/to/job.json --source /path/to/paper.tex --online \
+  --inventor-notes inventor_requests.md \
+  --base-disclosure data/review-<上一次id>/artifacts/final_disclosure.json
+```
+
+- 补充内容成为 `origin=inventor`、编号 `N0001…` 的证据：优先放入模型输入，改稿 Agent 可据此补写，
+  语义审查也把它视为有效证据来源；仍不得与论文原文矛盾。
+- 节标题里的 `[检查项编号]` 使该检查项的改稿 Agent 优先看到对应材料；仍为“待填写”的节会被忽略。
+- 也可以不用模板：没有 `## ` 标题的普通文本按段落逐条作为补充。
+- `--base-disclosure` 以上一轮最终稿为起点继续改稿；不传则从 Generator 初稿开始。
+- 一键入口 `patentclaw revise` 已把这些步骤串起来，并归档、累积每一轮的补充材料。
 
 ## HTTP API
 
